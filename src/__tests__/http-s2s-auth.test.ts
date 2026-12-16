@@ -520,6 +520,24 @@ describe('HTTP S2S proof binding', () => {
     expect(response.status).toBe(401);
   });
 
+  it('rejects an equal-length multibyte path without throwing', async () => {
+    const server = await listen();
+    const response = await sendHttp({
+      port: server.port,
+      method: 'POST',
+      path: '/mcp?x=a',
+      headers: mcpHeaders({
+        'x-gateway-s2s': mintS2sHeader(S2S_SECRET, Math.floor(Date.now() / 1000), {
+          path: '/mcp?x=\u00e9',
+        }),
+        'x-happysat-api-key': HEADER_API_KEY,
+      }),
+      body: listSurveysCall,
+    });
+
+    expect(response.status).toBe(401);
+  });
+
   it('rejects a proof signed for a different body', async () => {
     const server = await listen();
     const response = await sendHttp({
