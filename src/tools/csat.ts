@@ -40,6 +40,9 @@ const FILTER_PROPERTIES = {
   },
 } as const;
 
+/**
+ * The read-only HappySat CSAT tool catalog exposed by the MCP server.
+ */
 export const CSAT_TOOLS: Tool[] = [
   {
     name: 'happysat_list_surveys',
@@ -113,12 +116,18 @@ export const CSAT_TOOLS: Tool[] = [
   },
 ];
 
+/**
+ * Converts an optional string argument to a trimmed string or undefined.
+ */
 function optionalString(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   const s = String(value).trim();
   return s.length > 0 ? s : undefined;
 }
 
+/**
+ * Extracts optional HappySat survey filters from tool arguments.
+ */
 function filtersFromArgs(args: Record<string, unknown>): SurveyFilters {
   return {
     client_id: optionalString(args.client_id),
@@ -127,6 +136,9 @@ function filtersFromArgs(args: Record<string, unknown>): SurveyFilters {
   };
 }
 
+/**
+ * Dispatches a HappySat CSAT tool and returns a normalized tool result.
+ */
 export async function handleCsatTool(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
   const creds = getCredentials();
   const missing = requireCredentials(creds);

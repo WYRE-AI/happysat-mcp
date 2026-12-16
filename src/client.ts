@@ -9,10 +9,19 @@ import { API_KEY_ENV, PARTNERHUB_BASE_URL, type HappySatCredentials } from './ty
  */
 const credStore = new AsyncLocalStorage<HappySatCredentials>();
 
+/**
+ * Runs a callback with request-scoped PartnerHub credentials. Gateway mode
+ * supplies a per-request key; stdio and single-tenant mode fall back to the
+ * environment.
+ */
 export function runWithCredentials<T>(creds: HappySatCredentials, fn: () => T): T {
   return credStore.run(creds, fn);
 }
 
+/**
+ * Returns the current PartnerHub credentials, preferring the request-scoped
+ * gateway key and falling back to the environment for local stdio use.
+ */
 export function getCredentials(): HappySatCredentials | null {
   const scoped = credStore.getStore();
   if (scoped?.apiKey) return scoped;
@@ -50,6 +59,9 @@ export function assertSafePathId(name: string, value: unknown): string {
   return raw;
 }
 
+/**
+ * Validates a positive integer page number.
+ */
 export function assertPage(value: unknown, name = 'page'): number {
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isInteger(n) || n < 1) {
@@ -58,6 +70,9 @@ export function assertPage(value: unknown, name = 'page'): number {
   return n;
 }
 
+/**
+ * Validates a positive integer page size and applies the conservative cap.
+ */
 export function assertPageSize(value: unknown, name = 'page_size'): number {
   const n = assertPage(value, name);
   if (n > MAX_PAGE_SIZE) {
@@ -79,11 +94,10 @@ export function redactSecrets(text: string, secrets: string[] = []): string {
 }
 
 /**
- * PartnerHub OpenAPI documents Authenticate as 200 OK with no schema.
- * Accept a JSON string, a JSON object with a common token field, or plain text.
- * Never log the token.
+ * Parses and redacts an Authenticate response. The optional API key redacts
+ * provider errors that echo credential material.
  */
-export function parseAccessToken(body: string): string {
+export function parseAccessToken(body: string, secret?: string): string {
   const trimmed = body.trim();
   if (!trimmed) throw new PartnerHubApiError('Authenticate returned an empty body');
 
@@ -102,7 +116,7 @@ export function parseAccessToken(body: string): string {
   }
 
   if (/apiKey field is required|Invalid or inactive API key/i.test(trimmed)) {
-    throw new PartnerHubApiError(redactSecrets(trimmed));
+    throw new PartnerHubApiError(redactSecrets(trimmed, secret ? [secret] : []));
   }
 
   return trimmed;
@@ -117,6 +131,7 @@ async function authenticate(creds: HappySatCredentials): Promise<string> {
     res = await fetch(url, {
       method: 'GET',
       signal: AbortSignal.timeout(15_000),
+      redirect: 'error',
     });
   } catch (err) {
     throw new PartnerHubApiError(`PartnerHub Authenticate request failed: ${(err as Error).message}`);
@@ -136,7 +151,7 @@ async function authenticate(creds: HappySatCredentials): Promise<string> {
   }
 
   try {
-    return parseAccessToken(text);
+    return parseAccessToken(text, creds.apiKey);
   } catch (err) {
     if (err instanceof PartnerHubApiError) throw err;
     throw new PartnerHubApiError(`PartnerHub Authenticate returned an unusable token body`);
@@ -163,6 +178,7 @@ async function partnerGet(
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(30_000),
+      redirect: 'error',
     });
   } catch (err) {
     throw new PartnerHubApiError(`PartnerHub request failed: ${(err as Error).message}`);
@@ -190,6 +206,10 @@ async function partnerGet(
   }
 }
 
+/**
+ * Optional filters accepted by HappySat CSAT read tools. Empty values are
+ * omitted from upstream queries.
+ */
 export interface SurveyFilters {
   client_id?: string;
   start_date?: string;

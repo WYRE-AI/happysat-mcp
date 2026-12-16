@@ -9,7 +9,7 @@
  * and must not fall back to HAPPYSAT_API_KEY.
  */
 
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -35,9 +35,10 @@ const savedEnv = new Map<string, string | undefined>();
 const servers: Server[] = [];
 
 function mintS2sHeader(secret: string, unixSeconds = Math.floor(Date.now() / 1000)): string {
-  const message = `t=${unixSeconds}`;
-  const hex = createHmac('sha256', secret).update(message).digest('hex');
-  return `${message},v1=${hex}`;
+  const bodyHash = createHash('sha256').update(listSurveysCall).digest('hex');
+  const signedPayload = `t=${unixSeconds}\nm=POST\np=/mcp\nb=${bodyHash}`;
+  const signature = createHmac('sha256', secret).update(signedPayload).digest('hex');
+  return `t=${unixSeconds},v1=${signature},m=POST,p=/mcp,b=${bodyHash}`;
 }
 
 function captureStderr(): { text: () => string; restore: () => void } {
@@ -62,6 +63,7 @@ function sendHttp(options: {
   path: string;
   headers?: Record<string, string>;
   body?: string;
+  host?: string;
 }): Promise<HttpResult> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
@@ -70,7 +72,7 @@ function sendHttp(options: {
         port: options.port,
         method: options.method,
         path: options.path,
-        headers: options.headers,
+        headers: { host: options.host ?? '127.0.0.1', ...options.headers },
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -229,6 +231,64 @@ describe('HTTP startup', () => {
     } finally {
       logs.restore();
     }
+  });
+});
+
+describe('HTTP insecure-dev Host and Origin validation', () => {
+  beforeEach(() => {
+    process.env.CONDUIT_S2S_SECRET = '';
+    process.env.MCP_ALLOW_INSECURE_DEV = '1';
+    process.env.AUTH_MODE = 'standalone';
+  });
+
+  it('rejects a non-loopback Host before handling /mcp', async () => {
+    const server = await listen();
+    const response = await sendHttp({
+      port: server.port,
+      method: 'POST',
+      path: '/mcp',
+      host: 'evil.example',
+      headers: mcpHeaders({ 'x-happysat-api-key': HEADER_API_KEY }),
+      body: listSurveysCall,
+    });
+
+    expect(response.status).toBe(403);
+    expect(response.body).toContain('Invalid Host header');
+  });
+
+  it('rejects a cross-origin when the Origin header is present', async () => {
+    const server = await listen();
+    const response = await sendHttp({
+      port: server.port,
+      method: 'POST',
+      path: '/mcp',
+      host: `127.0.0.1:${server.port}`,
+      headers: mcpHeaders({
+        origin: 'https://evil.example',
+        'x-happysat-api-key': HEADER_API_KEY,
+      }),
+      body: listSurveysCall,
+    });
+
+    expect(response.status).toBe(403);
+    expect(response.body).toContain('Invalid Origin header');
+  });
+
+  it('allows a localhost Host and Origin in insecure-dev mode', async () => {
+    const server = await listen();
+    const response = await sendHttp({
+      port: server.port,
+      method: 'POST',
+      path: '/mcp',
+      host: `127.0.0.1:${server.port}`,
+      headers: mcpHeaders({
+        origin: `http://127.0.0.1:${server.port}`,
+        'x-happysat-api-key': HEADER_API_KEY,
+      }),
+      body: listSurveysCall,
+    });
+
+    expect(response.status).not.toBe(403);
   });
 });
 

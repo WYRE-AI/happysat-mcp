@@ -45,6 +45,13 @@ describe('parseAccessToken / redactSecrets', () => {
     expect(redactSecrets('https://x/?apiKey=super-secret', ['super-secret'])).toContain('[REDACTED]');
     expect(redactSecrets('Bearer abc.def.ghi')).toBe('Bearer [REDACTED]');
   });
+
+  it('redacts an API key echoed in an Authenticate failure body', () => {
+    const apiKey = 'test-api-key-do-not-log';
+    const body = `Invalid or inactive API key: ${apiKey}`;
+
+    expect(() => parseAccessToken(body, apiKey)).toThrow('[REDACTED]');
+  });
 });
 
 describe('PartnerHub client (mocked upstream)', () => {
@@ -75,12 +82,14 @@ describe('PartnerHub client (mocked upstream)', () => {
     const authUrl = new URL(fetchMock.mock.calls[0][0] as string);
     expect(authUrl.pathname).toBe('/Authenticate');
     expect(authUrl.searchParams.get('apiKey')).toBe(creds.apiKey);
+    expect((fetchMock.mock.calls[0][1] as RequestInit).redirect).toBe('error');
 
     const csatUrl = new URL(fetchMock.mock.calls[1][0] as string);
     const csatInit = fetchMock.mock.calls[1][1] as RequestInit;
     expect(csatUrl.pathname).toBe('/CSAT/1/25');
     expect(csatUrl.searchParams.get('apiKey')).toBeNull();
     expect(csatInit.headers).toMatchObject({ Authorization: 'Bearer bearer-token-do-not-log' });
+    expect(csatInit.redirect).toBe('error');
   });
 
   it('forwards survey filters on getSurvey and listResponses', async () => {

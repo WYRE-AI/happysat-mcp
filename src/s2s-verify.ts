@@ -23,11 +23,12 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 /** Request header carrying the S2S proof. Node lowercases incoming header names. */
 export const S2S_HEADER = 'x-gateway-s2s';
 
-const HEADER_VALUE_RE = /^t=(\d{1,15}),v1=([0-9a-f]{64})$/;
+const HEADER_VALUE_RE = /^t=(\d{1,15}),v1=([0-9a-f]{64}),m=([A-Z]+),p=([^,]+),b=([0-9a-f]{64})$/;
 
 export function verifyS2sHeader(
   headerValue: string | undefined,
   secret: string,
+  proof: { method: string; path: string; bodyHash: string },
   maxSkewSeconds = 300
 ): boolean {
   if (!secret || !headerValue) return false;
@@ -36,7 +37,11 @@ export function verifyS2sHeader(
   const t = Number(match[1]);
   if (!Number.isSafeInteger(t)) return false;
   if (Math.abs(Math.floor(Date.now() / 1000) - t) > maxSkewSeconds) return false;
-  const expected = createHmac('sha256', secret).update(`t=${t}`).digest();
+  const method = match[3];
+  const path = match[4];
+  const bodyHash = match[5];
+  const signedPayload = `t=${t}\nm=${method}\np=${path}\nb=${bodyHash}`;
+  const expected = createHmac('sha256', secret).update(signedPayload).digest();
   const provided = Buffer.from(match[2], 'hex');
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }

@@ -1,4 +1,5 @@
-import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { runWithCredentials } from './client.js';
 import { MAX_REQUEST_BODY_BYTES } from './input-limits.js';
@@ -56,7 +57,8 @@ function isLoopbackHost(host: string): boolean {
 }
 
 function singleHeader(value: string | string[] | undefined): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
+  const header = Array.isArray(value) ? value[0] : value;
+  return typeof header === 'string' && header.trim().length > 0 ? header.trim() : undefined;
 }
 
 function credentialHeader(value: string | string[] | undefined): string | undefined {
@@ -108,11 +110,72 @@ function resolveBindHost(s2sSecret: string): string {
   return LOOPBACK_HOST;
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[(.+)\]$/, '$1');
+  if (normalized === 'localhost' || normalized === '::1') return true;
+  const bare = normalized.startsWith('::ffff:') ? normalized.slice('::ffff:'.length) : normalized;
+  const parts = bare.split('.');
+  if (parts.length !== 4) return false;
+  if (parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return false;
+  return parts[0] === '127';
+}
+
+function isAllowedLoopbackHost(host: string, port: number): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(`http://${host}`);
+  } catch {
+    return false;
+  }
+  if (!isLoopbackHostname(parsed.hostname)) return false;
+  const effectivePort = parsed.port ? Number(parsed.port) : 80;
+  return effectivePort === port;
+}
+
+function isAllowedLoopbackOrigin(origin: string, port: number): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  if (!isLoopbackHostname(parsed.hostname)) return false;
+  const effectivePort = parsed.port ? Number(parsed.port) : 80;
+  return effectivePort === port;
+}
+
+async function readRequestBody(req: IncomingMessage): Promise<{ tooLarge: boolean; text: string }> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_REQUEST_BODY_BYTES) {
+        reject(new Error('Request body exceeds MAX_REQUEST_BODY_BYTES'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve({ tooLarge: false, text: Buffer.concat(chunks).toString('utf8') }));
+    req.on('error', reject);
+  });
+}
+
 export async function startHttpServer(): Promise<HttpServer> {
   const s2sSecret = resolveHttpS2sSecret();
   const port = parseInt(process.env.MCP_HTTP_PORT || '8080', 10);
   const host = resolveBindHost(s2sSecret);
   const isGatewayMode = process.env.AUTH_MODE === 'gateway';
+  const isInsecureDevBypass = s2sSecret === '' && process.env.MCP_ALLOW_INSECURE_DEV === '1';
+  const getBoundPort = (): number => {
+    const address = httpServer.address();
+    if (address && typeof address !== 'string') {
+      const addressPort = address.port;
+      if (typeof addressPort === 'number') return addressPort;
+    }
+    return port;
+  };
 
   const httpServer = createHttpServer(async (req, res) => {
     // Only the path is used, so parse against a fixed base rather than the
@@ -150,22 +213,22 @@ export async function startHttpServer(): Promise<HttpServer> {
       return;
     }
 
-    // Empty s2sSecret is only reachable when MCP_ALLOW_INSECURE_DEV=1; startup
-    // refuses otherwise. A configured secret is always enforced, before any
-    // credential extraction.
-    if (s2sSecret && !verifyS2sHeader(singleHeader(req.headers[S2S_HEADER]), s2sSecret)) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          error:
-            'Missing or invalid X-Gateway-S2S header: this endpoint only accepts requests signed by the gateway.',
-        }),
-      );
-      return;
+    if (isInsecureDevBypass) {
+      const boundPort = getBoundPort();
+      const hostHeader = singleHeader(req.headers.host);
+      const originHeader = singleHeader(req.headers.origin);
+      if (!hostHeader || !isAllowedLoopbackHost(hostHeader, boundPort)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden', reason: 'Invalid Host header' }));
+        return;
+      }
+      if (originHeader && !isAllowedLoopbackOrigin(originHeader, boundPort)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden', reason: 'Invalid Origin header' }));
+        return;
+      }
     }
 
-    // Body cap, after S2S so unauthenticated callers still get 401. Chunked
-    // bodies without Content-Length are capped by the transport below.
     const declaredLength = Number(req.headers['content-length']);
     if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BODY_BYTES) {
       res.writeHead(413, { 'Content-Type': 'application/json' });
@@ -179,7 +242,9 @@ export async function startHttpServer(): Promise<HttpServer> {
       return;
     }
 
-    const handle = async () => {
+    // A configured secret is always enforced, before any credential extraction.
+    let parsedBody: unknown;
+    const handle = async (body?: unknown) => {
       // SECURITY-CRITICAL invariant: this transport MUST stay stateless
       // (sessionIdGenerator: undefined + enableJsonResponse: true).
       // Per-request tenant credentials are carried in an AsyncLocalStorage
@@ -199,8 +264,50 @@ export async function startHttpServer(): Promise<HttpServer> {
         server.close();
       });
       await server.connect(transport);
-      await transport.handleRequest(req, res);
+      await transport.handleRequest(req, res, body);
     };
+
+    if (s2sSecret) {
+      const bodyResult = await readRequestBody(req);
+      if (bodyResult.tooLarge) {
+        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            error: { code: -32600, message: `Request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes` },
+            id: null,
+          }),
+        );
+        return;
+      }
+
+      const bodyHash = createHash('sha256').update(bodyResult.text, 'utf8').digest('hex');
+      const proof = {
+        method: req.method ?? 'GET',
+        path: `${url.pathname}${url.search}`,
+        bodyHash,
+      };
+      if (!verifyS2sHeader(singleHeader(req.headers[S2S_HEADER]), s2sSecret, proof)) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error:
+              'Missing or invalid X-Gateway-S2S header: this endpoint only accepts requests signed by the gateway.',
+          }),
+        );
+        return;
+      }
+
+      if (req.method === 'POST') {
+        try {
+          parsedBody = bodyResult.text ? JSON.parse(bodyResult.text) : null;
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Bad request', reason: 'Invalid JSON' }));
+          return;
+        }
+      }
+    }
 
     if (isGatewayMode) {
       const apiKey = credentialHeader(req.headers[API_KEY_HEADER]);
@@ -218,11 +325,11 @@ export async function startHttpServer(): Promise<HttpServer> {
         );
         return;
       }
-      await runWithCredentials({ apiKey }, handle);
+      await runWithCredentials({ apiKey }, () => handle(parsedBody));
       return;
     }
 
-    await handle();
+    await handle(parsedBody);
   });
 
   await new Promise<void>((resolve, reject) => {
