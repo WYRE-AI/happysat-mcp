@@ -14,6 +14,7 @@ import { request as httpRequest } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_REQUEST_BODY_BYTES } from '../input-limits.js';
 import { startHttpServer } from '../http.js';
 
 const S2S_SECRET = 's2s-do-not-log-7f3a9c2e1b';
@@ -34,11 +35,23 @@ const ENV_KEYS = [
 const savedEnv = new Map<string, string | undefined>();
 const servers: Server[] = [];
 
-function mintS2sHeader(secret: string, unixSeconds = Math.floor(Date.now() / 1000)): string {
-  const bodyHash = createHash('sha256').update(listSurveysCall).digest('hex');
-  const signedPayload = `t=${unixSeconds}\nm=POST\np=/mcp\nb=${bodyHash}`;
+interface S2sProofOverride {
+  method?: string;
+  path?: string;
+  bodyHash?: string;
+}
+
+function mintS2sHeader(
+  secret: string,
+  unixSeconds = Math.floor(Date.now() / 1000),
+  proof: S2sProofOverride = {},
+): string {
+  const method = proof.method ?? 'POST';
+  const path = proof.path ?? '/mcp';
+  const bodyHash = proof.bodyHash ?? createHash('sha256').update(listSurveysCall).digest('hex');
+  const signedPayload = `t=${unixSeconds}\nm=${method}\np=${path}\nb=${bodyHash}`;
   const signature = createHmac('sha256', secret).update(signedPayload).digest('hex');
-  return `t=${unixSeconds},v1=${signature},m=POST,p=/mcp,b=${bodyHash}`;
+  return `t=${unixSeconds},v1=${signature},m=${method},p=${path},b=${bodyHash}`;
 }
 
 function captureStderr(): { text: () => string; restore: () => void } {
@@ -64,6 +77,7 @@ function sendHttp(options: {
   headers?: Record<string, string>;
   body?: string;
   host?: string;
+  chunked?: boolean;
 }): Promise<HttpResult> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
@@ -72,7 +86,11 @@ function sendHttp(options: {
         port: options.port,
         method: options.method,
         path: options.path,
-        headers: { host: options.host ?? '127.0.0.1', ...options.headers },
+        headers: {
+          host: options.host ?? '127.0.0.1',
+          ...(options.chunked ? { 'transfer-encoding': 'chunked' } : {}),
+          ...options.headers,
+        },
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -415,5 +433,108 @@ describe('HTTP /mcp authentication', () => {
     const authUrl = new URL(fetchMock.mock.calls[0][0] as string);
     expect(authUrl.searchParams.get('apiKey')).toBe(ENV_API_KEY);
     expect(response.body).not.toContain(ENV_API_KEY);
+  });
+
+  it('returns 413 for an oversized chunked body before authentication', async () => {
+    const server = await listen();
+    const response = await sendHttp({
+      port: server.port,
+      method: 'POST',
+      path: '/mcp',
+      headers: mcpHeaders({ 'x-happysat-api-key': HEADER_API_KEY }),
+      body: 'x'.repeat(MAX_REQUEST_BODY_BYTES + 1),
+      chunked: true,
+    });
+
+    expect(response.status).toBe(413);
+    expect(response.body).toContain(`Request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`);
+  });
+});
+
+describe('HTTP S2S proof binding', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
+    process.env.AUTH_MODE = 'gateway';
+    process.env.HAPPYSAT_API_KEY = ENV_API_KEY;
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce(new Response('bearer-from-header-key', { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ id: 's1' }]), { status: 200 }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('accepts an unchanged signed request', async () => {
+    const server = await listen();
+    const response = await sendHttp({
+      port: server.port,
+      method: 'POST',
+      path: '/mcp',
+      headers: mcpHeaders({
+        'x-gateway-s2s': mintS2sHeader(S2S_SECRET),
+        'x-happysat-api-key': HEADER_API_KEY,
+      }),
+      body: listSurveysCall,
+    });
+
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('rejects a proof signed for a different method', async () => {
+    const server = await listen();
+    const response = await sendHttp({
+      port: server.port,
+      method: 'POST',
+      path: '/mcp',
+      headers: mcpHeaders({
+        'x-gateway-s2s': mintS2sHeader(S2S_SECRET, Math.floor(Date.now() / 1000), { method: 'GET' }),
+        'x-happysat-api-key': HEADER_API_KEY,
+      }),
+      body: listSurveysCall,
+    });
+
+    expect(response.status).toBe(401);
+  });
+
+  it('rejects a proof signed for a different path', async () => {
+    const server = await listen();
+    const response = await sendHttp({
+      port: server.port,
+      method: 'POST',
+      path: '/mcp',
+      headers: mcpHeaders({
+        'x-gateway-s2s': mintS2sHeader(S2S_SECRET, Math.floor(Date.now() / 1000), {
+          path: '/mcp/other',
+        }),
+        'x-happysat-api-key': HEADER_API_KEY,
+      }),
+      body: listSurveysCall,
+    });
+
+    expect(response.status).toBe(401);
+  });
+
+  it('rejects a proof signed for a different body', async () => {
+    const server = await listen();
+    const response = await sendHttp({
+      port: server.port,
+      method: 'POST',
+      path: '/mcp',
+      headers: mcpHeaders({
+        'x-gateway-s2s': mintS2sHeader(S2S_SECRET, Math.floor(Date.now() / 1000), {
+          bodyHash: createHash('sha256').update('{"different":true}').digest('hex'),
+        }),
+        'x-happysat-api-key': HEADER_API_KEY,
+      }),
+      body: listSurveysCall,
+    });
+
+    expect(response.status).toBe(401);
   });
 });

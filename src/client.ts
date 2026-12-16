@@ -131,7 +131,7 @@ async function authenticate(creds: HappySatCredentials): Promise<string> {
     res = await fetch(url, {
       method: 'GET',
       signal: AbortSignal.timeout(15_000),
-      redirect: 'error',
+      redirect: 'manual',
     });
   } catch (err) {
     throw new PartnerHubApiError(`PartnerHub Authenticate request failed: ${(err as Error).message}`);
@@ -178,7 +178,7 @@ async function partnerGet(
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(30_000),
-      redirect: 'error',
+      redirect: 'manual',
     });
   } catch (err) {
     throw new PartnerHubApiError(`PartnerHub request failed: ${(err as Error).message}`);

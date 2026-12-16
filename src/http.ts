@@ -46,6 +46,13 @@ const INSECURE_DEV_WARNING =
   'HTTP /mcp is starting with service-to-service authentication DISABLED and listens on 127.0.0.1 only. ' +
   'Do not use MCP_ALLOW_INSECURE_DEV outside local development.';
 
+export class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super(`Request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`);
+    this.name = 'RequestBodyTooLargeError';
+  }
+}
+
 function isLoopbackHost(host: string): boolean {
   const normalized = host.trim().toLowerCase().replace(/^\[(.+)\]$/, '$1');
   if (normalized === 'localhost' || normalized === '::1') return true;
@@ -145,20 +152,41 @@ function isAllowedLoopbackOrigin(origin: string, port: number): boolean {
   return effectivePort === port;
 }
 
-async function readRequestBody(req: IncomingMessage): Promise<{ tooLarge: boolean; text: string }> {
+async function readRequestBody(
+  req: IncomingMessage,
+): Promise<{ tooLarge: boolean; text: string; body: Buffer }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    req.on('data', (chunk: Buffer) => {
+    const onData = (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_REQUEST_BODY_BYTES) {
-        reject(new Error('Request body exceeds MAX_REQUEST_BODY_BYTES'));
+        settle(() => reject(new RequestBodyTooLargeError()));
         return;
       }
       chunks.push(chunk);
-    });
-    req.on('end', () => resolve({ tooLarge: false, text: Buffer.concat(chunks).toString('utf8') }));
-    req.on('error', reject);
+    };
+    const onEnd = () => {
+      const body = Buffer.concat(chunks);
+      settle(() => resolve({ tooLarge: false, text: body.toString('utf8'), body }));
+    };
+    const onError = (error: Error) => settle(() => reject(error));
+    const cleanup = () => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.unpipe();
+    };
+    let settled = false;
+    const settle = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback();
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
   });
 }
 
@@ -268,7 +296,24 @@ export async function startHttpServer(): Promise<HttpServer> {
     };
 
     if (s2sSecret) {
-      const bodyResult = await readRequestBody(req);
+      let bodyResult: Awaited<ReturnType<typeof readRequestBody>>;
+      try {
+        bodyResult = await readRequestBody(req);
+      } catch (error) {
+        const status = error instanceof RequestBodyTooLargeError ? 413 : 400;
+        const reason = error instanceof RequestBodyTooLargeError
+          ? `Request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`
+          : 'Request body could not be read';
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            error: { code: -32600, message: reason },
+            id: null,
+          }),
+        );
+        return;
+      }
       if (bodyResult.tooLarge) {
         res.writeHead(413, { 'Content-Type': 'application/json' });
         res.end(
@@ -281,7 +326,7 @@ export async function startHttpServer(): Promise<HttpServer> {
         return;
       }
 
-      const bodyHash = createHash('sha256').update(bodyResult.text, 'utf8').digest('hex');
+      const bodyHash = createHash('sha256').update(bodyResult.body).digest('hex');
       const proof = {
         method: req.method ?? 'GET',
         path: `${url.pathname}${url.search}`,

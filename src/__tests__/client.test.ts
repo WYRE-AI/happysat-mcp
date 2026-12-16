@@ -82,14 +82,30 @@ describe('PartnerHub client (mocked upstream)', () => {
     const authUrl = new URL(fetchMock.mock.calls[0][0] as string);
     expect(authUrl.pathname).toBe('/Authenticate');
     expect(authUrl.searchParams.get('apiKey')).toBe(creds.apiKey);
-    expect((fetchMock.mock.calls[0][1] as RequestInit).redirect).toBe('error');
+    expect((fetchMock.mock.calls[0][1] as RequestInit).redirect).toBe('manual');
 
     const csatUrl = new URL(fetchMock.mock.calls[1][0] as string);
     const csatInit = fetchMock.mock.calls[1][1] as RequestInit;
     expect(csatUrl.pathname).toBe('/CSAT/1/25');
     expect(csatUrl.searchParams.get('apiKey')).toBeNull();
     expect(csatInit.headers).toMatchObject({ Authorization: 'Bearer bearer-token-do-not-log' });
-    expect(csatInit.redirect).toBe('error');
+    expect(csatInit.redirect).toBe('manual');
+  });
+
+  it('preserves the upstream status when a redirect is rejected', async () => {
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce(textResponse('bearer-token-do-not-log'))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { Location: 'https://vendor.example/redirect' } }),
+      );
+
+    await expect(listSurveys(creds, 1, 10)).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(PartnerHubApiError);
+      expect((err as PartnerHubApiError).status).toBe(302);
+      expect((err as Error).message).toContain('HTTP 302');
+      return true;
+    });
   });
 
   it('forwards survey filters on getSurvey and listResponses', async () => {

@@ -40,7 +40,15 @@ export function verifyS2sHeader(
   const method = match[3];
   const path = match[4];
   const bodyHash = match[5];
-  const signedPayload = `t=${t}\nm=${method}\np=${path}\nb=${bodyHash}`;
+  const methodMatches = method.length === proof.method.length &&
+    timingSafeEqual(Buffer.from(method, 'utf8'), Buffer.from(proof.method, 'utf8'));
+  const pathMatches = path.length === proof.path.length &&
+    timingSafeEqual(Buffer.from(path, 'utf8'), Buffer.from(proof.path, 'utf8'));
+  const bodyHashMatches = bodyHash.length === proof.bodyHash.length &&
+    timingSafeEqual(Buffer.from(bodyHash, 'utf8'), Buffer.from(proof.bodyHash, 'utf8'));
+  if (!methodMatches || !pathMatches || !bodyHashMatches) return false;
+
+  const signedPayload = `t=${t}\nm=${proof.method}\np=${proof.path}\nb=${proof.bodyHash}`;
   const expected = createHmac('sha256', secret).update(signedPayload).digest();
   const provided = Buffer.from(match[2], 'hex');
   return provided.length === expected.length && timingSafeEqual(provided, expected);
