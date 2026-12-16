@@ -15,13 +15,13 @@ Design: [Linear WYREAI-2073](https://linear.app/wyre-ai/issue/WYREAI-2073). Upst
 
 | Tool | Upstream | Tier (Jev) |
 | --- | --- | --- |
-| `happysat_list_surveys` | `GET /CSAT/{page}/{page_size}` | `pending-jev` |
-| `happysat_get_survey` | `GET /CSAT/{survey_id}` | `pending-jev` |
-| `happysat_list_responses` | `GET /CSAT/{survey_id}/response/{page}/{page_size}` | `pending-jev` |
-| `happysat_get_response_details` | `GET /CSAT/{survey_id}/response/{response_id}/details` | `pending-jev` |
-| `happysat_list_clients` | `GET /Client/{page}/{page_size}` | `pending-jev` |
+| `happysat_list_surveys` | `GET /CSAT/{page}/{page_size}` | `read` |
+| `happysat_get_survey` | `GET /CSAT/{survey_id}` | `read` |
+| `happysat_list_responses` | `GET /CSAT/{survey_id}/response/{page}/{page_size}` | `read` |
+| `happysat_get_response_details` | `GET /CSAT/{survey_id}/response/{response_id}/details` | `read` |
+| `happysat_list_clients` | `GET /Client/{page}/{page_size}` | `read` |
 
-All tools are annotated `readOnlyHint: true`. There are no write/admin tools in v1. Device endpoints are out of scope. See `tool-tiers.json` — Jev (TypeSafe) was not reachable for classification; tiers are `pending-jev` (never defaulted to admin).
+All tools are annotated `readOnlyHint: true`. There are no write/admin tools in v1. Device endpoints are out of scope. See `tool-tiers.json` — Jev (`jev-latest`, 2026-12-16, names/descriptions only) rated all five `read`.
 
 Pagination: pass `page` / `page_size` only; one page per call; `page_size` capped at 100 until a live max is known. Path IDs reject `.`, `..`, and separators.
 
