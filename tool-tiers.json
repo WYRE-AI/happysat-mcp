@@ -1,0 +1,33 @@
+{
+  "vendor": "happysat",
+  "slug": "happysat",
+  "classifier": "jev",
+  "provider": "typesafe",
+  "status": "classified-jev",
+  "model": "jev-latest",
+  "classified_at": "2026-12-16",
+  "classification_input": "tool names and descriptions only",
+  "note": "Jev rated all five HappySat v1 tools as read. Do not default unclassified tools to admin.",
+  "tools": {
+    "happysat_list_surveys": {
+      "tier": "read",
+      "upstream": "GET /CSAT/{page}/{page_size}"
+    },
+    "happysat_get_survey": {
+      "tier": "read",
+      "upstream": "GET /CSAT/{survey_id}"
+    },
+    "happysat_list_responses": {
+      "tier": "read",
+      "upstream": "GET /CSAT/{survey_id}/response/{page}/{page_size}"
+    },
+    "happysat_get_response_details": {
+      "tier": "read",
+      "upstream": "GET /CSAT/{survey_id}/response/{response_id}/details"
+    },
+    "happysat_list_clients": {
+      "tier": "read",
+      "upstream": "GET /Client/{page}/{page_size}"
+    }
+  }
+}
