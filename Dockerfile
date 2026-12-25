@@ -16,7 +16,21 @@ RUN npm prune --omit=dev
 
 FROM node:22-alpine AS production
 
-RUN apk -U upgrade --no-cache
+# Pull distro updates, then require the busybox packages that fix
+# CVE-2026-124747 (Alpine 3.25: busybox, busybox-binsh and ssl_client
+# >= 1.38.0-r13). Changing this layer also busts the cached apk upgrade layer,
+# and the build fails if any of the three is still below the floor.
+RUN apk -U upgrade --no-cache \
+  && apk add --no-cache --upgrade 'busybox>=1.38.0-r13' 'busybox-binsh>=1.38.0-r13' 'ssl_client>=1.38.0-r13' \
+  && for pkg in busybox busybox-binsh ssl_client; do \
+       ver=$(apk list --installed "$pkg" | awk -v p="$pkg-" 'index($1, p) == 1 { print substr($1, length(p) + 1); exit }'); \
+       cmp=$(apk version -t "$ver" 1.38.0-r13); \
+       echo "runtime $pkg=${ver}"; \
+       if [ "$cmp" != "=" ] && [ "$cmp" != ">" ]; then \
+         echo "$pkg ${ver} is below 1.38.0-r13 (CVE-2026-124747)" >&2; \
+         exit 1; \
+       fi; \
+     done
 
 RUN addgroup -g 1001 -S happysat && \
     adduser -S happysat -u 1001 -G happysat
